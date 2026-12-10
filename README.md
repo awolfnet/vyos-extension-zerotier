@@ -200,6 +200,7 @@ save
 - **开机丢配置**：配置模板如果在 postconfig 里才装，加载 config.boot 时就不认识 `interfaces zerotier`，这部分配置会被丢掉。必须放在 preconfig 里。
 - **新的顶层操作命令不生效**：VyOS 在登录时为每个顶层命令建立 alias。新增的顶层命令要重新登录，或执行 `_vyatta_op_init` 才会生效。`show` 下的子命令不受影响。
 - **devicemap 只在 join 时生效**：网络已经加入的情况下改 devicemap 不会重命名接口，必须 leave 再 join。
+- **没有 fe80:: 链路本地地址**：VyOS 给所有接口设置 `addr_gen_mode=1`，内核不会自动生成 link-local，而是由 VyOS 的接口代码自己添加 EUI-64 的 fe80::/64 地址。commit 脚本同样调用 `add_ipv6_eui64_address('fe80::/64')` 来补上。
 - **leave 后接口直接消失**：zerotier-one 会删除 tap 设备，脚本要能处理接口不存在的情况。
 - **VirtualBox 控制台输入**：`VBoxManage controlvm ... keyboardputstring` 打不出双引号，往虚拟机里传文件要用 base64。（只和开发过程有关）
 
@@ -214,6 +215,7 @@ save
 | `show zerotier version / info / peers / networks` | 通过 |
 | `show interfaces`、`show interfaces counters`、`show interfaces zerotier [zt0]` 显示 zt0 | 通过 |
 | network-id 加入网络，接口名为 zt0（原来是 eth65002） | 通过 |
+| zt0 有 EUI-64 的 fe80::/64 链路本地地址 | 通过 |
 | address：设置后 allowManaged=0、静态地址生效；删除后恢复控制器分配的地址 | 通过 |
 | description、mtu 2800 | 通过 |
 | adjust-mss：clamp-mss-to-pmtu，以及数值 1360 | 通过 |

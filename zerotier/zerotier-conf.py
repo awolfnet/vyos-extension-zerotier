@@ -217,6 +217,9 @@ def apply_interfaces(ifaces, state):
             iface.del_addr(a)
         for a in i['address']:
             iface.add_addr(a)
+        # VyOS sets addr_gen_mode=1 (no automatic link-local) on every
+        # interface and adds the EUI-64 fe80:: address itself; do the same.
+        iface.add_ipv6_eui64_address('fe80::/64')
         iface.set_admin_state('up')
 
     state['interfaces'] = {ifn: {'nwid': i['nwid'], 'address': i['address']}

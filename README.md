@@ -152,6 +152,60 @@ commit
 save
 ```
 
+`service zerotier` 示例：
+
+```
+configure
+set service zerotier port primary 9993
+set service zerotier port tertiary 0
+set service zerotier disable-port-mapping
+set service zerotier exclude-interface-prefix docker
+set service zerotier physical 192.168.56.0/24 exclude
+set service zerotier physical 10.0.0.0/24 trusted-path-id 1001
+set service zerotier peer a1b2c3d4e5 endpoint 203.0.113.10/9993
+commit
+```
+
+生成的 `/var/lib/zerotier-one/local.conf`：
+
+```json
+{
+    "settings": {
+        "primaryPort": 9993,
+        "tertiaryPort": 0,
+        "portMappingEnabled": false,
+        "interfacePrefixBlacklist": ["docker"]
+    },
+    "physical": {
+        "192.168.56.0/24": {"blacklist": true},
+        "10.0.0.0/24": {"trustedPathId": 1001}
+    },
+    "virtual": {
+        "a1b2c3d4e5": {"try": ["203.0.113.10/9993"]}
+    }
+}
+```
+
+#### VyOS 命令与 local.conf 的对照
+
+| VyOS 命令 | local.conf | 没配时（ZeroTier 默认） |
+|---|---|---|
+| `port primary` | `settings.primaryPort` | 9993 |
+| `port secondary` | `settings.secondaryPort` | 由节点地址计算 |
+| `port tertiary` | `settings.tertiaryPort` | 随机 |
+| `disable-secondary-port` | `settings.allowSecondaryPort: false` | true |
+| `disable-port-mapping` | `settings.portMappingEnabled: false` | true |
+| `disable-tcp-fallback-relay` | `settings.allowTcpFallbackRelay: false` | true |
+| `disable-metrics` | `settings.enableMetrics: false` | true（1.16 实测会写 `metrics.prom`） |
+| `bind` | `settings.bind[]` | 所有地址 |
+| `exclude-interface-prefix` | `settings.interfacePrefixBlacklist[]` | 空 |
+| `physical <cidr> exclude` | `physical.<cidr>.blacklist: true` | — |
+| `physical <cidr> trusted-path-id` | `physical.<cidr>.trustedPathId` | — |
+| `physical <cidr> mtu` | `physical.<cidr>.mtu` | — |
+| `peer <id> endpoint` | `virtual.<id>.try[]` | — |
+| `peer <id> exclude-network` | `virtual.<id>.blacklist[]` | — |
+| （不提供） | `settings.allowManagementFrom` | 总是删掉，只允许 127.0.0.1 |
+
 ---
 
 ## 设计决策
@@ -200,16 +254,25 @@ save
 这些位置都在 VyOS 镜像里，升级镜像后会被覆盖，所以每次开机都要检查、缺了就补：
 
 1. **操作命令模板**：`/opt/vyatta/share/vyatta-op/templates/show/zerotier/`，以及 `show/interfaces/zerotier/`（从 `show/interfaces/dummy` 复制后替换名字）
-2. **配置命令模板**：`/opt/vyatta/share/vyatta-cfg/templates/interfaces/zerotier/`（priority 460）和 `service/zerotier/`（priority 450）。node.def 的格式参照 VyOS 自带的 dummy / ethernet 模板，校验器用的是 `${vyos_validators_dir}` 下的 `numeric`、`ipv4-host`、`ip-address`
+2. **配置命令模板**：`/opt/vyatta/share/vyatta-cfg/templates/interfaces/zerotier/`（priority 460）和 `service/zerotier/`（priority 450）。node.def 的格式参照 VyOS 自带的 dummy / ethernet 模板，校验器用的是 `${vyos_validators_dir}` 下的 `numeric`、`ipv4-host`、`ip-address`、`ip-prefix`，以及 `validate-value --regex`。`service/zerotier/` 每次都先 `rm -rf` 再生成，这样旧版本里删掉的节点（比如 `primary-port`）不会残留
 3. **XML 引用缓存**：写入 `vyos/xml_ref/pkg_cache/zerotier_cache.py`，再执行 VyOS 自带的 `update_cache.py` 重新生成 `cache.py`（原文件备份为 `cache.py.orig`），最后重启 vyos-configd
 4. **接口类型**：新增 `vyos/ifconfig/zerotier.py`（`ZeroTierIf`，前缀 `zt`，section `zerotier`），并在 `vyos/ifconfig/__init__.py` 末尾加一行 import
+5. **旧写法迁移**：`config.boot` 里如果有 `service zerotier primary-port/secondary-port`，用 `vyos.configtree.ConfigTree` 改成 `port primary/secondary`，原文件备份为 `config.boot.pre-zerotier-port`。因为 install.sh 在 preconfig 里执行，这一步发生在 VyOS 加载配置之前，旧配置不会丢
+6. **清理 allowManagementFrom**：local.conf 里如果有这个键就删掉，并 `try-restart` zerotier-one
+
+`setup.sh` 执行完 install.sh 后会再运行一次 `zerotier-conf.py`，因为 install.sh 可能重启了 zerotier-one，需要把当前配置（接口描述、MTU 等）重新应用上去。
 
 ### commit 脚本（zerotier-conf.py）
 
 `service zerotier` 和 `interfaces zerotier` 的 `end:` 钩子都调用同一个脚本。脚本每次都按完整配置做一次对账，所以一次 commit 里执行多次也没关系。流程：
 
-1. 读取配置，校验 network-id 必填、不能重复
-2. **service**：改写 `local.conf` 里由我们管理的四个键（`primaryPort`、`secondaryPort`、`allowTcpFallbackRelay`、`bind`），其他键保持原样；内容变了就重启 zerotier-one。如果从来没配过 `service zerotier`，就完全不动 local.conf
+1. 读取配置并校验：network-id 必填、不能重复；三个端口不能重复（0 除外）；`physical`/`peer` 下面不能是空的
+2. **service**：
+   - 无论有没有配 `service zerotier`，都删掉 `settings.allowManagementFrom`
+   - 配过 `service zerotier`（现在有，或 state.json 记录以前有）时，先删掉所有由 VyOS 管理的 settings 键（见 `MANAGED_SETTINGS`）和整个 `physical`、`virtual` 段，再按当前配置写回；没配的键就等于 ZeroTier 默认值
+   - 从来没配过 `service zerotier`，除 allowManagementFrom 外不动 local.conf
+   - `settings` 里其他未列出的键保持原样
+   - 内容变了就重启 zerotier-one，等它恢复响应后再继续处理接口
 3. **devicemap**：删掉以前由 VyOS 管理的条目，写入当前配置的 `<nwid>=<ztN>`
 4. **interfaces**：
    - 以前管理过、现在配置里没有的网络 → leave
@@ -231,6 +294,10 @@ save
 - **devicemap 只在 join 时生效**：网络已经加入的情况下改 devicemap 不会重命名接口，必须 leave 再 join。
 - **没有 fe80:: 链路本地地址**：VyOS 给所有接口设置 `addr_gen_mode=1`，内核不会自动生成 link-local，而是由 VyOS 的接口代码自己添加 EUI-64 的 fe80::/64 地址。commit 脚本同样调用 `add_ipv6_eui64_address('fe80::/64')` 来补上。
 - **leave 后接口直接消失**：zerotier-one 会删除 tap 设备，脚本要能处理接口不存在的情况。
+- **local.conf 键名要以二进制为准**：官方文档列出的键不一定都适用于 Linux 版。用 Python 在 `/usr/sbin/zerotier-one` 里搜字符串检查，1.16 里有 `tertiaryPort`、`allowSecondaryPort`、`portMappingEnabled`、`interfacePrefixBlacklist`、`enableMetrics`、`forceTcpRelay`、`tcpFallbackRelay`、`trustedPathId`、`try`、`blacklist` 等，但**没有 `softwareUpdate`**，也就是 Linux 版没有自动更新，写这个键没有意义。VyOS 没有 `strings` 命令。
+- **enableMetrics 默认是开的**：1.16 默认就会写 `/var/lib/zerotier-one/metrics.prom`，所以命令做成 `disable-metrics`。
+- **改 local.conf 后的中断**：任何 `service zerotier` 改动都会重启 zerotier-one，节点要十几秒才重新 Online，期间 ZeroTier 流量中断；接口和地址由 commit 脚本重新应用。
+- **改命令名会丢旧配置**：VyOS 加载 config.boot 时遇到不认识的节点会直接丢掉。所以改名必须在 preconfig 阶段迁移 config.boot。`ConfigTree.to_string()` 会保留文件末尾的版本信息。
 - **VirtualBox 控制台输入**：`VBoxManage controlvm ... keyboardputstring` 打不出双引号，往虚拟机里传文件要用 base64。（只和开发过程有关）
 
 ---
@@ -278,6 +345,10 @@ save
 - [ ] 目前没有办法在不配静态地址的情况下关闭 allowManaged
 - [ ] 只在 VyOS 1.5 上测过；1.4 的 configd 和缓存机制不同，不保证可用
 - [ ] 本地设置的 MTU 可能会在控制器下发新网络配置时被覆盖
+- [ ] `physical mtu` 的范围（1400-10000）是保守值，没有实测 ZeroTier 实际接受的上下限
+- [ ] `trusted-path-id` 只测了写入 local.conf，没有在两台机器之间实测可信路径是否生效
+- [ ] `peer endpoint` 的校验只检查 `<ip>/<port>` 的大致格式，不检查端口范围
+- [ ] `show zerotier info` 还没有显示 tertiary 端口、port mapping 等新设置
 
 ### 未来版本的想法
 

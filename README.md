@@ -83,21 +83,30 @@ sudo ./vyos-extension-zerotier/uninstall.sh
 `show zerotier info` 示例：
 
 ```
-address                a1b2c3d4e5
-online                 true
-allowTcpFallbackRelay  false
-bind                   192.0.2.10
-listeningOn            192.0.2.10/9993
-                       192.0.2.10/41240
-                       192.0.2.10/26838
-primaryPort            9993
-secondaryPort          26838
-surfaceAddresses       203.0.113.10/9993
-                       203.0.113.10/41240
-                       203.0.113.10/26838
+Node ID:             a1b2c3d4e5
+Online:              Yes
+TCP fallback relay:  Disabled
+Bind addresses:      192.0.2.10
+Listening on:        192.0.2.10/9993
+                     192.0.2.10/41240
+                     192.0.2.10/26838
+Primary port:        9993
+Secondary port:      26838
+Surface addresses:   203.0.113.10/9993
+                     203.0.113.10/41240
+                     203.0.113.10/26838
 ```
 
-字段在 JSON 里的位置：`address`、`online` 在顶层，其余在 `config.settings` 下。`bind` 只有在 local.conf 里配置了才会出现，没配置时显示 `-`。
+| 显示名 | JSON 字段 | 说明 |
+|---|---|---|
+| Node ID | `address` | 节点地址 |
+| Online | `online` | Yes / No |
+| TCP fallback relay | `config.settings.allowTcpFallbackRelay` | Enabled / Disabled |
+| Bind addresses | `config.settings.bind` | 只有在 local.conf 里配置了才有；未配置显示 `All` |
+| Listening on | `config.settings.listeningOn` | |
+| Primary port | `config.settings.primaryPort` | 0 显示为 `0 (random)` |
+| Secondary port | `config.settings.secondaryPort` | 同上 |
+| Surface addresses | `config.settings.surfaceAddresses` | 外部看到的地址/端口 |
 
 ### 配置模式
 
@@ -137,7 +146,7 @@ save
 
 | # | 问题 | 结论 |
 |---|---|---|
-| 1 | `bind` 字段在哪 | 在 `config.settings.bind`，只有配置了才出现；未配置时显示 `-` |
+| 1 | `bind` 字段在哪 | 在 `config.settings.bind`，只有配置了才出现；未配置时显示 `All` |
 | 2 | info 字段层级 | `address`、`online` 在顶层，其余在 `config.settings` |
 | 3 | 早期临时做的 `zerotier join/leave` 等命令 | 删除，只保留本设计里的命令 |
 | 4 | `set interfaces zerotier zt0 <network>` 无法和子节点共存 | 改为 `network-id <16位十六进制>`；一个接口只对应一个 network，同一个 network-id 不能配在两个接口上 |

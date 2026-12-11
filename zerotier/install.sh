@@ -33,13 +33,44 @@ EOF
 
 ########## config: service zerotier ##########
 S=$CFG/service/zerotier
+rm -rf $S   # drop nodes removed in newer versions (e.g. primary-port)
 w $S/node.def <<EOF
 help: ZeroTier global settings
 priority: 450
 end: sudo $D/zerotier-conf.py
 EOF
+w $S/port/node.def <<'EOF'
+help: UDP ports
+EOF
+w $S/port/primary/node.def <<'EOF'
+type: txt
+help: Primary UDP port (default 9993)
+val_help: u32:0-65535; Port number, 0 means random port
+syntax:expression: exec "${vyos_libexec_dir}/validate-value  --exec \"${vyos_validators_dir}/numeric --range 0-65535\"  --value \'$VAR(@)\'"; "Port must be between 0 and 65535"
+EOF
+w $S/port/secondary/node.def <<'EOF'
+type: txt
+help: Secondary UDP port (default derived from node address)
+val_help: u32:0-65535; Port number, 0 means random port
+syntax:expression: exec "${vyos_libexec_dir}/validate-value  --exec \"${vyos_validators_dir}/numeric --range 0-65535\"  --value \'$VAR(@)\'"; "Port must be between 0 and 65535"
+EOF
+w $S/port/tertiary/node.def <<'EOF'
+type: txt
+help: Tertiary UDP port (default random)
+val_help: u32:0-65535; Port number, 0 means random port
+syntax:expression: exec "${vyos_libexec_dir}/validate-value  --exec \"${vyos_validators_dir}/numeric --range 0-65535\"  --value \'$VAR(@)\'"; "Port must be between 0 and 65535"
+EOF
+w $S/disable-secondary-port/node.def <<'EOF'
+help: Do not use the secondary port
+EOF
+w $S/disable-port-mapping/node.def <<'EOF'
+help: Disable UPnP/NAT-PMP port mapping
+EOF
 w $S/disable-tcp-fallback-relay/node.def <<'EOF'
 help: Disable TCP fallback relay
+EOF
+w $S/disable-metrics/node.def <<'EOF'
+help: Do not write Prometheus metrics (metrics.prom)
 EOF
 w $S/bind/node.def <<'EOF'
 multi:
@@ -49,17 +80,57 @@ val_help: ipv4; IPv4 address
 val_help: ipv6; IPv6 address
 syntax:expression: exec "${vyos_libexec_dir}/validate-value  --exec \"${vyos_validators_dir}/ip-address \"  --value \'$VAR(@)\'"; "Invalid IP address"
 EOF
-w $S/primary-port/node.def <<'EOF'
+w $S/exclude-interface-prefix/node.def <<'EOF'
+multi:
 type: txt
-help: Primary UDP port (default 9993)
-val_help: u32:0-65535; Port number, 0 means random port
-syntax:expression: exec "${vyos_libexec_dir}/validate-value  --exec \"${vyos_validators_dir}/numeric --range 0-65535\"  --value \'$VAR(@)\'"; "Port must be between 0 and 65535"
+help: Never use local interfaces whose name starts with this prefix
+val_help: txt; Interface name prefix, e.g. zt or docker
+syntax:expression: exec "${vyos_libexec_dir}/validate-value --regex \'[a-zA-Z0-9._-]{1,15}\'  --value \'$VAR(@)\'"; "Invalid interface prefix"
 EOF
-w $S/secondary-port/node.def <<'EOF'
+w $S/physical/node.def <<'EOF'
+tag:
 type: txt
-help: Secondary UDP port (default derived from node address)
-val_help: u32:0-65535; Port number, 0 means random port
-syntax:expression: exec "${vyos_libexec_dir}/validate-value  --exec \"${vyos_validators_dir}/numeric --range 0-65535\"  --value \'$VAR(@)\'"; "Port must be between 0 and 65535"
+help: Settings for a physical network
+val_help: ipv4net; IPv4 network
+val_help: ipv6net; IPv6 network
+syntax:expression: exec "${vyos_libexec_dir}/validate-value  --exec \"${vyos_validators_dir}/ip-prefix \"  --value \'$VAR(@)\'"; "Invalid network prefix"
+EOF
+w $S/physical/node.tag/exclude/node.def <<'EOF'
+help: Never use this network for ZeroTier traffic
+EOF
+w $S/physical/node.tag/trusted-path-id/node.def <<'EOF'
+type: txt
+help: Trusted path ID (skips encryption and authentication, must match on both ends)
+val_help: u32:1-4294967295; Trusted path ID
+syntax:expression: exec "${vyos_libexec_dir}/validate-value  --exec \"${vyos_validators_dir}/numeric --range 1-4294967295\"  --value \'$VAR(@)\'"; "Trusted path ID must be between 1 and 4294967295"
+EOF
+w $S/physical/node.tag/mtu/node.def <<'EOF'
+type: txt
+help: UDP MTU for this physical path
+val_help: u32:1400-10000; MTU in bytes
+syntax:expression: exec "${vyos_libexec_dir}/validate-value  --exec \"${vyos_validators_dir}/numeric --range 1400-10000\"  --value \'$VAR(@)\'"; "MTU must be between 1400 and 10000"
+EOF
+w $S/peer/node.def <<'EOF'
+tag:
+type: txt
+help: Settings for a remote ZeroTier node
+val_help: txt; ZeroTier node ID (10 hex digits)
+syntax:expression: exec "${vyos_libexec_dir}/validate-value --regex \'[0-9a-fA-F]{10}\'  --value \'$VAR(@)\'"; "Node ID must be 10 hex digits"
+EOF
+w $S/peer/node.tag/endpoint/node.def <<'EOF'
+multi:
+type: txt
+help: Additional address to try for this node
+val_help: txt; IP address and port, e.g. 192.0.2.1/9993
+syntax:expression: exec "${vyos_libexec_dir}/validate-value --regex \'([0-9.]+|[0-9a-fA-F:]+)/[0-9]{1,5}\'  --value \'$VAR(@)\'"; "Endpoint must be <ip>/<port>"
+EOF
+w $S/peer/node.tag/exclude-network/node.def <<'EOF'
+multi:
+type: txt
+help: Never use this physical network to reach this node
+val_help: ipv4net; IPv4 network
+val_help: ipv6net; IPv6 network
+syntax:expression: exec "${vyos_libexec_dir}/validate-value  --exec \"${vyos_validators_dir}/ip-prefix \"  --value \'$VAR(@)\'"; "Invalid network prefix"
 EOF
 
 ########## config: interfaces zerotier ##########
@@ -143,7 +214,14 @@ iface['ip'] = n('other')
 iface['ip']['adjust-mss'] = n()
 svc = n('other')
 svc.update({'disable-tcp-fallback-relay': n(valueless=True), 'bind': n(multi=True),
-            'primary-port': n(), 'secondary-port': n()})
+            'disable-secondary-port': n(valueless=True), 'disable-port-mapping': n(valueless=True),
+            'disable-metrics': n(valueless=True), 'exclude-interface-prefix': n(multi=True)})
+svc['port'] = n('other')
+svc['port'].update({'primary': n(), 'secondary': n(), 'tertiary': n()})
+svc['physical'] = n('tag')
+svc['physical'].update({'exclude': n(valueless=True), 'trusted-path-id': n(), 'mtu': n()})
+svc['peer'] = n('tag')
+svc['peer'].update({'endpoint': n(multi=True), 'exclude-network': n(multi=True)})
 ref = {'interfaces': {'zerotier': iface}, 'service': {'zerotier': svc}}
 print(f'reference = {ref!r}')
 PY
@@ -196,3 +274,44 @@ SI=$OP/show/interfaces
 rm -rf $SI/zerotier
 cp -r $SI/dummy $SI/zerotier
 find $SI/zerotier -name node.def -exec sed -i 's/dummy/zerotier/g; s/Dummy/ZeroTier/g' {} +
+
+########## migrate old config syntax in config.boot ##########
+# v1 used "service zerotier primary-port/secondary-port"; now "port primary/secondary".
+CB=/config/config.boot
+if grep -qE '^\s+(primary|secondary)-port ' $CB 2>/dev/null; then
+python3 - "$CB" <<'PY'
+import shutil, sys
+from vyos.configtree import ConfigTree
+path = sys.argv[1]
+with open(path) as f:
+    text = f.read()
+t = ConfigTree(text)
+changed = False
+for old, new in (('primary-port', 'primary'), ('secondary-port', 'secondary')):
+    p = ['service', 'zerotier', old]
+    if t.exists(p):
+        v = t.return_value(p)
+        t.delete(p)
+        t.set(['service', 'zerotier', 'port', new], value=v, replace=True)
+        changed = True
+if changed:
+    shutil.copy2(path, path + '.pre-zerotier-port')
+    out = t.to_string()
+    with open(path, 'w') as f:
+        f.write(out)
+    print('zerotier: migrated service zerotier *-port to port <name> in', path)
+PY
+fi
+
+########## keep the local management API on 127.0.0.1 only ##########
+python3 - <<'PY'
+import json, subprocess
+path = '/var/lib/zerotier-one/local.conf'
+try:
+    conf = json.load(open(path))
+except (FileNotFoundError, ValueError):
+    raise SystemExit
+if conf.get('settings', {}).pop('allowManagementFrom', None) is not None:
+    json.dump(conf, open(path, 'w'), indent=4)
+    subprocess.run(['systemctl', 'try-restart', 'zerotier-one'])
+PY

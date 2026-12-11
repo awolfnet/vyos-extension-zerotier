@@ -48,10 +48,29 @@ def get_config():
     if c.exists(base):
         svc = {
             'fallback': not c.exists(base + ['disable-tcp-fallback-relay']),
+            'secondary_on': not c.exists(base + ['disable-secondary-port']),
+            'port_mapping': not c.exists(base + ['disable-port-mapping']),
+            'metrics': not c.exists(base + ['disable-metrics']),
             'bind': c.return_values(base + ['bind']) or [],
-            'primary': c.return_value(base + ['primary-port']),
-            'secondary': c.return_value(base + ['secondary-port']),
+            'exclude_prefix': c.return_values(base + ['exclude-interface-prefix']) or [],
+            'ports': {k: c.return_value(base + ['port', k])
+                      for k in ('primary', 'secondary', 'tertiary')},
+            'physical': {},
+            'peer': {},
         }
+        for net in c.list_nodes(base + ['physical']) or []:
+            b = base + ['physical', net]
+            svc['physical'][net] = {
+                'exclude': c.exists(b + ['exclude']),
+                'trusted_path_id': c.return_value(b + ['trusted-path-id']),
+                'mtu': c.return_value(b + ['mtu']),
+            }
+        for node in c.list_nodes(base + ['peer']) or []:
+            b = base + ['peer', node]
+            svc['peer'][node.lower()] = {
+                'endpoint': c.return_values(b + ['endpoint']) or [],
+                'exclude_network': c.return_values(b + ['exclude-network']) or [],
+            }
     ifaces = {}
     base = ['interfaces', 'zerotier']
     if c.exists(base):
@@ -70,7 +89,21 @@ def get_config():
     return svc, ifaces
 
 
-def verify(ifaces):
+def verify(svc, ifaces):
+    if svc:
+        used = {}
+        for k, v in svc['ports'].items():
+            if v is not None and int(v) != 0:
+                if v in used:
+                    raise ConfigError(f'service zerotier port: {used[v]} and {k} '
+                                      f'both use port {v}')
+                used[v] = k
+        for net, ph in svc['physical'].items():
+            if not (ph['exclude'] or ph['trusted_path_id'] or ph['mtu']):
+                raise ConfigError(f'service zerotier physical {net}: nothing configured')
+        for node, pe in svc['peer'].items():
+            if not (pe['endpoint'] or pe['exclude_network']):
+                raise ConfigError(f'service zerotier peer {node}: nothing configured')
     seen = {}
     for ifn, i in ifaces.items():
         if not i['nwid']:
@@ -95,10 +128,17 @@ def save_state(state):
         json.dump(state, f, indent=1)
 
 
+MANAGED_SETTINGS = ('primaryPort', 'secondaryPort', 'tertiaryPort', 'allowSecondaryPort',
+                    'portMappingEnabled', 'allowTcpFallbackRelay', 'bind',
+                    'interfacePrefixBlacklist', 'enableMetrics')
+
+
 def apply_service(svc, state):
-    """Write the managed keys of local.conf; restart zerotier-one if changed."""
-    if svc is None and not state.get('service'):
-        return  # never managed by VyOS: leave local.conf alone
+    """Write the managed parts of local.conf; restart zerotier-one if changed.
+
+    Never managed by VyOS: only allowManagementFrom is removed (the local
+    API stays on 127.0.0.1 so the VyOS config is the only way to change it).
+    """
     path = f'{HOME}/local.conf'
     try:
         with open(path) as f:
@@ -107,18 +147,54 @@ def apply_service(svc, state):
         conf = {}
     before = json.dumps(conf, sort_keys=True)
     s = conf.setdefault('settings', {})
-    for k in ('primaryPort', 'secondaryPort', 'allowTcpFallbackRelay', 'bind'):
-        s.pop(k, None)
+    s.pop('allowManagementFrom', None)
+
+    if svc is not None or state.get('service'):
+        for k in MANAGED_SETTINGS:
+            s.pop(k, None)
+        conf.pop('physical', None)
+        conf.pop('virtual', None)
     if svc:
-        if svc['primary'] is not None:
-            s['primaryPort'] = int(svc['primary'])
-        if svc['secondary'] is not None:
-            s['secondaryPort'] = int(svc['secondary'])
+        for key, name in (('primaryPort', 'primary'), ('secondaryPort', 'secondary'),
+                          ('tertiaryPort', 'tertiary')):
+            if svc['ports'][name] is not None:
+                s[key] = int(svc['ports'][name])
+        if not svc['secondary_on']:
+            s['allowSecondaryPort'] = False
+        if not svc['port_mapping']:
+            s['portMappingEnabled'] = False
         if not svc['fallback']:
             s['allowTcpFallbackRelay'] = False
+        if not svc['metrics']:
+            s['enableMetrics'] = False
         if svc['bind']:
             s['bind'] = svc['bind']
+        if svc['exclude_prefix']:
+            s['interfacePrefixBlacklist'] = svc['exclude_prefix']
+        physical = {}
+        for net, ph in svc['physical'].items():
+            d = {}
+            if ph['exclude']:
+                d['blacklist'] = True
+            if ph['trusted_path_id']:
+                d['trustedPathId'] = int(ph['trusted_path_id'])
+            if ph['mtu']:
+                d['mtu'] = int(ph['mtu'])
+            physical[net] = d
+        if physical:
+            conf['physical'] = physical
+        virtual = {}
+        for node, pe in svc['peer'].items():
+            d = {}
+            if pe['endpoint']:
+                d['try'] = pe['endpoint']
+            if pe['exclude_network']:
+                d['blacklist'] = pe['exclude_network']
+            virtual[node] = d
+        if virtual:
+            conf['virtual'] = virtual
     state['service'] = svc is not None
+
     if json.dumps(conf, sort_keys=True) == before:
         return
     with open(path, 'w') as f:
@@ -237,12 +313,13 @@ def apply_interfaces(ifaces, state):
 
 def main():
     svc, ifaces = get_config()
-    verify(ifaces)
+    verify(svc, ifaces)
     state = load_state()
-    if svc is None and not ifaces and not state:
-        return  # nothing configured and nothing managed before
     wait_daemon()
     apply_service(svc, state)
+    if svc is None and not ifaces and not state.get('interfaces'):
+        save_state(state)
+        return  # no interfaces configured or managed before
     write_devicemap(ifaces, state)
     apply_interfaces(ifaces, state)
     save_state(state)

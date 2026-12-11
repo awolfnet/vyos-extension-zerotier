@@ -24,5 +24,8 @@ grep -q "$D/install.sh" $PRE || echo "$D/install.sh" >> $PRE
 
 bash $D/install.sh
 
+# install.sh may restart zerotier-one; re-apply the running VyOS config to it
+$D/zerotier-conf.py
+
 echo
 echo "Installed. Log out and back in (or run _vyatta_op_init) to get the new commands."

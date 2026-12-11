@@ -124,10 +124,20 @@ set interfaces zerotier ztN allow-global                     # 允许托管地�
 set interfaces zerotier ztN allow-default                    # 允许控制器下发默认路由，全部流量走 ZeroTier（默认关）
 set interfaces zerotier ztN allow-dns                        # 接受控制器下发的 DNS 设置（默认关）
 
-set service zerotier bind <ip>                               # 绑定本地 IP，可多条
-set service zerotier primary-port <0-65535>                  # 主端口，0 表示随机，默认 9993
-set service zerotier secondary-port <0-65535>                # 副端口，0 表示随机，默认由节点地址计算
+set service zerotier port primary <0-65535>                  # 主端口，0 表示随机，默认 9993
+set service zerotier port secondary <0-65535>                # 副端口，0 表示随机，默认由节点地址计算
+set service zerotier port tertiary <0-65535>                 # 第三端口，0 表示随机，默认随机
+set service zerotier disable-secondary-port                  # 不使用副端口（allowSecondaryPort=false）
+set service zerotier disable-port-mapping                    # 关闭 UPnP/NAT-PMP 端口映射
 set service zerotier disable-tcp-fallback-relay              # 关闭 TCP 中继（默认开启）
+set service zerotier disable-metrics                         # 不输出 metrics.prom（enableMetrics=false）
+set service zerotier bind <ip>                               # 绑定本地 IP，可多条
+set service zerotier exclude-interface-prefix <text>         # 不使用这些前缀的本地接口，可多条（interfacePrefixBlacklist）
+set service zerotier physical <cidr> exclude                 # 不走这个物理网段（blacklist）
+set service zerotier physical <cidr> trusted-path-id <1-4294967295>  # 可信路径，跳过加密认证，两端必须一致
+set service zerotier physical <cidr> mtu <1400-10000>        # 这条物理路径的 UDP MTU
+set service zerotier peer <节点ID> endpoint <ip/port>        # 联系这个节点的备用地址，可多条（virtual.try）
+set service zerotier peer <节点ID> exclude-network <cidr>    # 对这个节点不使用的物理网段，可多条（virtual.blacklist）
 ```
 
 示例：
@@ -165,6 +175,11 @@ save
 | 13 | 何时安装模板 | 必须在加载 config.boot 之前，所以放在 preconfig 开机脚本里，不能放 postconfig |
 | 14 | commit 时 leave 哪些网络 | 只 leave 由 VyOS 配置管理过的网络（记录在 state.json 里），手动 join 的网络不动 |
 | 15 | allowManaged / allowGlobal / allowDefault / allowDNS 怎么配 | 和 `disable` 一样用不带值的节点：`allow-managed`、`allow-global`、`allow-default`、`allow-dns`，配了就是 1，没配就是 0。allowManaged 的默认值是 1，所以没配 `allow-managed` 时按第 5 条处理：没有静态地址就是 1，有静态地址就是 0 |
+| 16 | 端口写法 | 改成 `port primary|secondary|tertiary`。旧的 `primary-port`/`secondary-port` 在开机时由 install.sh 自动迁移，原文件备份为 `config.boot.pre-zerotier-port` |
+| 17 | local.conf 其他设置 | 加入 tertiary 端口、disable-secondary-port、disable-port-mapping、disable-metrics、exclude-interface-prefix、physical、peer。默认开的项用 `disable-xxx`；blacklist→exclude、try→endpoint、virtual→peer |
+| 18 | 接管范围 | 配了 `service zerotier` 后，上述所有 settings 键以及整个 `physical`、`virtual` 段都由 VyOS 管理；没配的键删除（恢复默认），其他键不动 |
+| 19 | 软件自动更新 | 不做相关命令。实测 Linux 版 zerotier-one 根本不读 `softwareUpdate`（没有自动更新功能），所以不需要写入；升级只会来自软件包 |
+| 20 | management-allow-from | 不做，全部由 VyOS 管理。local.conf 里出现 `allowManagementFrom` 会被删掉（开机和每次 commit），管理 API 只允许 127.0.0.1 |
 
 ---
 
@@ -238,6 +253,10 @@ save
 | 删除整个 `interfaces zerotier` 后 leave，devicemap 条目被清除 | 通过 |
 | 换接口名（同一次 commit 里 delete zt0、set zt1） | 通过 |
 | `service zerotier`：bind、primary-port、secondary-port、disable-tcp-fallback-relay，并重启 zerotier-one | 通过 |
+| `service zerotier` 新选项：port tertiary、disable-port-mapping、disable-secondary-port、disable-metrics、exclude-interface-prefix、physical（exclude/trusted-path-id/mtu）、peer（endpoint/exclude-network）正确写入 local.conf | 通过 |
+| 校验：端口重复、节点 ID 格式、physical 网段格式 | 通过 |
+| 旧写法 primary-port/secondary-port：安装新版后 config.boot 自动迁移并备份，重启后正常加载 | 通过 |
+| local.conf 里的 allowManagementFrom 被自动删除 | 通过 |
 | 删除 `service zerotier` 后恢复默认 | 通过 |
 | 重启 zerotier-one 后，接口设置自动重新应用 | 通过 |
 | 校验：接口名必须是 ztN、mtu 范围、network-id 格式、重复的 network-id | 通过 |
@@ -270,8 +289,8 @@ save
 
 已决定不做：
 
-- 软件自动更新相关键（softwareUpdate 等）：Linux 上靠软件包更新；下个版本的 commit 脚本会强制写入 `softwareUpdate: disable`，防止自动更新后命令失效
-- `management-allow-from`（allowManagementFrom）：所有配置统一由 VyOS 管理，不开放远程管理 API，避免和 VyOS 配置不一致；下个版本起 local.conf 里如果有这个键会被删掉
+- 软件自动更新相关键（softwareUpdate 等）：Linux 版 zerotier-one 没有自动更新功能，靠软件包更新
+- `management-allow-from`（allowManagementFrom）：所有配置统一由 VyOS 管理，不开放远程管理 API，避免和 VyOS 配置不一致；local.conf 里如果有这个键会被删掉
 
 ---
 

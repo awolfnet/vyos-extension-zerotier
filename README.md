@@ -119,6 +119,10 @@ set interfaces zerotier ztN disable                          # leave 网络并�
 set interfaces zerotier ztN ip adjust-mss clamp-mss-to-pmtu  # 自动按 PMTU 设置 MSS
 set interfaces zerotier ztN ip adjust-mss <536-65535>        # 指定 MSS
 set interfaces zerotier ztN mtu <1280-10000>                 # MTU
+set interfaces zerotier ztN allow-managed                    # 总是接受控制器分配的地址和托管路由（见下）
+set interfaces zerotier ztN allow-global                     # 允许托管地址/路由覆盖公网地址段（默认关）
+set interfaces zerotier ztN allow-default                    # 允许控制器下发默认路由，全部流量走 ZeroTier（默认关）
+set interfaces zerotier ztN allow-dns                        # 接受控制器下发的 DNS 设置（默认关）
 
 set service zerotier bind <ip>                               # 绑定本地 IP，可多条
 set service zerotier primary-port <0-65535>                  # 主端口，0 表示随机，默认 9993
@@ -150,7 +154,7 @@ save
 | 2 | info 字段层级 | `address`、`online` 在顶层，其余在 `config.settings` |
 | 3 | 早期临时做的 `zerotier join/leave` 等命令 | 删除，只保留本设计里的命令 |
 | 4 | `set interfaces zerotier zt0 <network>` 无法和子节点共存 | 改为 `network-id <16位十六进制>`；一个接口只对应一个 network，同一个 network-id 不能配在两个接口上 |
-| 5 | 静态 `address` 和控制器分配的地址冲突 | 配了 `address`，就对该网络设置 `allowManaged=0`，只用静态地址；没配就用控制器分配的地址。allow-default / allow-global / allow-dns 暂不提供 |
+| 5 | 静态 `address` 和控制器分配的地址冲突 | 配了 `address`，就对该网络设置 `allowManaged=0`，只用静态地址；没配就用控制器分配的地址。配置 `allow-managed` 可强制开启，静态地址和托管地址同时存在 |
 | 6 | MTU 范围 | 1280-10000：ZeroTier 上限是 10000，IPv6 至少需要 1280 |
 | 7 | `disable` 的含义 | 先 leave 网络，再 down 接口；配置保留在 VyOS 里，删掉 `disable` 再 commit 就重新 join |
 | 8 | 接口名怎么来 | 由 zerotier-one 的 `devicemap` 文件（`<nwid>=<ifname>`）决定，commit 脚本负责维护 |
@@ -160,6 +164,7 @@ save
 | 12 | 改端口 / bind 的影响 | 需要重启 zerotier-one，所有 ZeroTier 连接会短暂中断 |
 | 13 | 何时安装模板 | 必须在加载 config.boot 之前，所以放在 preconfig 开机脚本里，不能放 postconfig |
 | 14 | commit 时 leave 哪些网络 | 只 leave 由 VyOS 配置管理过的网络（记录在 state.json 里），手动 join 的网络不动 |
+| 15 | allowManaged / allowGlobal / allowDefault / allowDNS 怎么配 | 和 `disable` 一样用不带值的节点：`allow-managed`、`allow-global`、`allow-default`、`allow-dns`，配了就是 1，没配就是 0。allowManaged 的默认值是 1，所以没配 `allow-managed` 时按第 5 条处理：没有静态地址就是 1，有静态地址就是 0 |
 
 ---
 
@@ -196,7 +201,7 @@ save
    - `disable` → leave
    - 已加入但接口名不对 → leave 后重新 join，让 devicemap 生效
    - 未加入 → join
-   - `zerotier-cli set <nwid> allowManaged=0|1`
+   - `zerotier-cli set <nwid> allowManaged/allowGlobal/allowDefault/allowDNS=0|1`
    - 等接口出现（最多 15 秒），然后用 `vyos.ifconfig.Interface` 设置 description、mtu（没配就用网络下发的 MTU）、adjust-mss（nft `raw VYOS_TCP_MSS` 链）、增删静态地址、admin up
 5. 状态写入 `/config/user-data/zerotier/state.json`，记录管理过哪些网络、加过哪些静态地址
 
@@ -228,6 +233,7 @@ save
 | address：设置后 allowManaged=0、静态地址生效；删除后恢复控制器分配的地址 | 通过 |
 | description、mtu 2800 | 通过 |
 | adjust-mss：clamp-mss-to-pmtu，以及数值 1360 | 通过 |
+| allow-managed / allow-global / allow-dns / allow-default：设置后 listnetworks 里对应标志变为 true，删除后恢复；allow-managed 加静态地址时两种地址并存 | 通过 |
 | disable 后 leave，删除 disable 后重新 join 并恢复全部设置 | 通过 |
 | 删除整个 `interfaces zerotier` 后 leave，devicemap 条目被清除 | 通过 |
 | 换接口名（同一次 commit 里 delete zt0、set zt1） | 通过 |
@@ -249,7 +255,8 @@ save
 - [ ] zerotier-one 本身在升级镜像后会丢失，考虑把 .deb 放到 `/config` 下开机自动安装，或者改用容器
 - [ ] bind 的 IPv6 支持
 - [ ] address 目前只支持 IPv4，以后可加 IPv6
-- [ ] 每个网络的 allow-default / allow-global / allow-dns 选项
+- [ ] allow-dns 只是让 zerotier-one 接收 DNS 设置；Linux 版 zerotier-one 本身不会改系统 DNS，VyOS 上要真正生效还需要另外对接
+- [ ] 目前没有办法在不配静态地址的情况下关闭 allowManaged
 - [ ] 只在 VyOS 1.5 上测过；1.4 的 configd 和缓存机制不同，不保证可用
 - [ ] 本地设置的 MTU 可能会在控制器下发新网络配置时被覆盖
 

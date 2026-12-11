@@ -64,6 +64,8 @@ def get_config():
                 'disable': c.exists(b + ['disable']),
                 'mss': c.return_value(b + ['ip', 'adjust-mss']),
                 'mtu': c.return_value(b + ['mtu']),
+                'allow': {k: c.exists(b + [k]) for k in
+                          ('allow-managed', 'allow-global', 'allow-default', 'allow-dns')},
             }
     return svc, ifaces
 
@@ -197,7 +199,14 @@ def apply_interfaces(ifaces, state):
             time.sleep(2)
         if n not in cur:
             zt('join', n)
-        zt('set', n, f'allowManaged={0 if i["address"] else 1}')
+        # allow-managed forces it on; otherwise off when a static address is set
+        a = i['allow']
+        managed = a['allow-managed'] or not i['address']
+        for key, on in (('allowManaged', managed),
+                        ('allowGlobal', a['allow-global']),
+                        ('allowDefault', a['allow-default']),
+                        ('allowDNS', a['allow-dns'])):
+            zt('set', n, f'{key}={1 if on else 0}')
         if not wait_iface(ifn):
             print(f'zerotier: warning: {ifn} did not appear for network {n}, '
                   'it will be configured on the next commit')

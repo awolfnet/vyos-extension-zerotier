@@ -113,31 +113,47 @@ val_help: u32:1280-10000; Maximum Transmission Unit in byte
 syntax:expression: exec "${vyos_libexec_dir}/validate-value  --exec \"${vyos_validators_dir}/numeric --range 1280-10000\"  --value \'$VAR(@)\'"; "MTU must be between 1280 and 10000"
 EOF
 
+w $I/node.tag/allow-managed/node.def <<'EOF'
+help: Always accept addresses and routes assigned by the controller (default: on unless address is set)
+EOF
+w $I/node.tag/allow-global/node.def <<'EOF'
+help: Allow managed addresses and routes to overlap public IP space
+EOF
+w $I/node.tag/allow-default/node.def <<'EOF'
+help: Allow the controller to push a default route (send all traffic via ZeroTier)
+EOF
+w $I/node.tag/allow-dns/node.def <<'EOF'
+help: Accept DNS settings pushed by the controller
+EOF
 ########## register nodes in the VyOS XML reference cache ##########
 # vyos-configd and vyos.config look nodes up here; unknown nodes make
 # configd fail with "non-existent node data" and hang the commit.
+# Regenerated whenever the node list below changes.
 X=/usr/lib/python3/dist-packages/vyos/xml_ref
-if ! grep -q "'zerotier'" $X/cache.py; then
-python3 - <<'PY'
+python3 - <<'PY' > /tmp/zerotier_cache.py
 def n(t='leaf', multi=False, valueless=False):
     return {'node_data': {'node_type': t, 'multi': multi, 'valueless': valueless,
                           'owner': None, 'priority': None, 'default_value': None}}
 iface = n('tag')
 iface.update({'network-id': n(), 'address': n(multi=True), 'description': n(),
-              'disable': n(valueless=True), 'mtu': n()})
+              'disable': n(valueless=True), 'mtu': n(),
+              'allow-managed': n(valueless=True), 'allow-global': n(valueless=True),
+              'allow-default': n(valueless=True), 'allow-dns': n(valueless=True)})
 iface['ip'] = n('other')
 iface['ip']['adjust-mss'] = n()
 svc = n('other')
 svc.update({'disable-tcp-fallback-relay': n(valueless=True), 'bind': n(multi=True),
             'primary-port': n(), 'secondary-port': n()})
 ref = {'interfaces': {'zerotier': iface}, 'service': {'zerotier': svc}}
-with open('/usr/lib/python3/dist-packages/vyos/xml_ref/pkg_cache/zerotier_cache.py', 'w') as f:
-    f.write(f'reference = {ref!r}\n')
+print(f'reference = {ref!r}')
 PY
-[ -f $X/cache.py.orig ] || cp $X/cache.py $X/cache.py.orig
-(cd $X && python3 update_cache.py) && rm -rf $X/__pycache__/cache.*
-systemctl restart vyos-configd
+if ! cmp -s /tmp/zerotier_cache.py $X/pkg_cache/zerotier_cache.py || ! grep -q "'zerotier'" $X/cache.py; then
+    cp /tmp/zerotier_cache.py $X/pkg_cache/zerotier_cache.py
+    [ -f $X/cache.py.orig ] || cp $X/cache.py $X/cache.py.orig
+    (cd $X && python3 update_cache.py) && rm -rf $X/__pycache__/cache.*
+    systemctl restart vyos-configd
 fi
+rm -f /tmp/zerotier_cache.py
 
 ########## register the zt interface type in vyos.ifconfig ##########
 # Lets "show interfaces" and friends list ztN interfaces.

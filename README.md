@@ -260,6 +260,19 @@ save
 - [ ] 只在 VyOS 1.5 上测过；1.4 的 configd 和缓存机制不同，不保证可用
 - [ ] 本地设置的 MTU 可能会在控制器下发新网络配置时被覆盖
 
+### 未来版本的想法
+
+暂不实现，记录下来以后再做：
+
+- `set service zerotier force-tcp-relay`：对应 local.conf 的 `forceTcpRelay`，强制所有流量走 TCP 中继，适合 UDP 被封的环境
+- `set service zerotier tcp-fallback-relay <ip/port>`：对应 `settings.tcpFallbackRelay`，把 TCP 中继指向自建的 tcp-proxy，不依赖官方中继
+- 自建 moon / 私有 planet 做成配置命令（比如 `set service zerotier moon <id> ...`）
+
+已决定不做：
+
+- 软件自动更新相关键（softwareUpdate 等）：Linux 上靠软件包更新；下个版本的 commit 脚本会强制写入 `softwareUpdate: disable`，防止自动更新后命令失效
+- `management-allow-from`（allowManagementFrom）：所有配置统一由 VyOS 管理，不开放远程管理 API，避免和 VyOS 配置不一致；下个版本起 local.conf 里如果有这个键会被删掉
+
 ---
 
 ## 仓库结构
